@@ -1,4 +1,3 @@
-
 package tymoteusz.kunicki;
 
 import java.util.LinkedList;
@@ -12,9 +11,9 @@ class Fork {
     private final int id;
     private final Lock lock;
 
-    public Fork(int id, boolean fair) {
+    public Fork(int id) {
         this.id = id;
-        this.lock = new ReentrantLock(fair);
+        this.lock = new ReentrantLock();
     }
 
     public void pickUp() throws InterruptedException {
@@ -69,6 +68,39 @@ class Waiter {
     }
 }
 
+class HierarchyArbiter {
+    private final Queue<Thread> waitingQueue;
+
+    public HierarchyArbiter() {
+        this.waitingQueue = new LinkedList<>();
+    }
+
+    public synchronized void enterQueue() throws InterruptedException {
+        Thread currentThread = Thread.currentThread();
+        waitingQueue.add(currentThread);
+
+        try {
+            while (waitingQueue.peek() != currentThread) {
+                wait();
+            }
+        } catch (InterruptedException e) {
+            waitingQueue.remove(currentThread);
+            notifyAll();
+            throw e;
+        }
+    }
+
+    public synchronized void leaveQueue() {
+        Thread currentThread = Thread.currentThread();
+        if (waitingQueue.peek() == currentThread) {
+            waitingQueue.poll();
+        } else {
+            waitingQueue.remove(currentThread);
+        }
+        notifyAll();
+    }
+}
+
 class Philosopher extends Thread {
 
     private final int id;
@@ -79,6 +111,7 @@ class Philosopher extends Thread {
     private final Fork secondFork;
 
     private final Waiter waiter;
+    private final HierarchyArbiter hierarchyArbiter;
 
     private final boolean randomOrder;
 
@@ -91,6 +124,7 @@ class Philosopher extends Thread {
             Fork leftFork,
             Fork rightFork,
             Waiter waiter,
+            HierarchyArbiter hierarchyArbiter,
             boolean randomOrder,
             boolean ordered
     ) {
@@ -98,6 +132,7 @@ class Philosopher extends Thread {
         this.leftFork = leftFork;
         this.rightFork = rightFork;
         this.waiter = waiter;
+        this.hierarchyArbiter = hierarchyArbiter;
         this.randomOrder = randomOrder;
 
         if (ordered) {
@@ -125,10 +160,16 @@ class Philosopher extends Thread {
                 think();
 
                 boolean permissionGranted = false;
+                boolean inHierarchyQueue = false;
 
                 if (waiter != null) {
                     waiter.askForPermission();
                     permissionGranted = true;
+                }
+
+                if (hierarchyArbiter != null) {
+                    hierarchyArbiter.enterQueue();
+                    inHierarchyQueue = true;
                 }
 
                 try {
@@ -153,6 +194,11 @@ class Philosopher extends Thread {
 
                     first.pickUp();
 
+                    if (inHierarchyQueue) {
+                        hierarchyArbiter.leaveQueue();
+                        inHierarchyQueue = false;
+                    }
+
                     try {
                         Thread.sleep(500);
 
@@ -169,6 +215,9 @@ class Philosopher extends Thread {
                     }
 
                 } finally {
+                    if (inHierarchyQueue) {
+                        hierarchyArbiter.leaveQueue();
+                    }
                     if (permissionGranted) {
                         waiter.releaseForks();
                     }
@@ -225,7 +274,7 @@ public class DiningPhilosophers {
         System.out.println();
 
         System.out.println("1. Wersja z kelnerem (Waiter)");
-        System.out.println("2. Wersja z losową kolejnością widelców");
+        System.out.println("2. Wersja z bazowa");
         System.out.println("3. Wersja z użyciem Hierarchii");
         System.out.println();
         System.out.println("0. Zakończ program");
@@ -277,13 +326,18 @@ public class DiningPhilosophers {
         Fork[] forks = new Fork[numberOfPhilosophers];
 
         for (int i = 0; i < numberOfPhilosophers; i++) {
-            forks[i] = new Fork(i, useHierarchy);
+            forks[i] = new Fork(i);
         }
 
         Waiter waiter = null;
+        HierarchyArbiter hierarchyArbiter = null;
 
         if (useWaiter) {
             waiter = new Waiter(numberOfPhilosophers - 1);
+        }
+
+        if (useHierarchy) {
+            hierarchyArbiter = new HierarchyArbiter();
         }
 
         Philosopher[] philosophers =
@@ -301,8 +355,9 @@ public class DiningPhilosophers {
                     leftFork,
                     rightFork,
                     waiter,
+                    hierarchyArbiter,
                     randomOrder,
-                    choice == 3
+                    useHierarchy
             );
 
             philosophers[i].start();
